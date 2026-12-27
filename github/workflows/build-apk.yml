@@ -15,15 +15,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -44,20 +44,16 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
+          test -n "$KEYSTORE_BASE64"
           echo "$KEYSTORE_BASE64" | base64 --decode > naji_build/naji-release.jks
           test -s naji_build/naji-release.jks
 
       - name: Configure release signing
         working-directory: naji_build
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          cat >> android/app/build.gradle <<'EOF'
 
-          p = Path("android/app/build.gradle")
-          s = p.read_text()
-
-          signing = '''
+          android {
               signingConfigs {
                   release {
                       storeFile rootProject.file("../naji-release.jks")
@@ -66,25 +62,14 @@ jobs:
                       keyPassword System.getenv("KEY_PASSWORD")
                   }
               }
-          '''
 
-          if "signingConfigs {" in s:
-              raise SystemExit("Signing configuration already exists; check build.gradle")
-
-          s, count = re.subn(r'buildTypes\\s*\\{', signing + '\\n    buildTypes {', s, count=1)
-          if count != 1:
-              raise SystemExit("Could not find buildTypes block")
-
-          match = re.search(r'buildTypes\\s*\\{', s)
-          release = re.search(r'release\\s*\\{', s[match.end():])
-          if not release:
-              raise SystemExit("Could not find release build type")
-
-          pos = match.end() + release.end()
-          s = s[:pos] + '\\n            signingConfig signingConfigs.release' + s[pos:]
-
-          p.write_text(s)
-          PY
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          EOF
 
       - name: Build signed Release APK
         working-directory: naji_build/android
