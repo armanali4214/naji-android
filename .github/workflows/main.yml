@@ -1,0 +1,103 @@
+
+name: Build Naji Release APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        working-directory: naji_build
+        run: npm install
+
+      - name: Add Android
+        working-directory: naji_build
+        run: npx cap add android
+
+      - name: Sync Android
+        working-directory: naji_build
+        run: npx cap sync android
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > naji_build/naji-release.jks
+          test -s naji_build/naji-release.jks
+
+      - name: Configure release signing
+        working-directory: naji_build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+
+          signing = '''
+              signingConfigs {
+                  release {
+                      storeFile rootProject.file("../naji-release.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+          '''
+
+          if "signingConfigs {" in s:
+              raise SystemExit("Signing configuration already exists; check build.gradle")
+
+          s, count = re.subn(r'buildTypes\\s*\\{', signing + '\\n    buildTypes {', s, count=1)
+          if count != 1:
+              raise SystemExit("Could not find buildTypes block")
+
+          match = re.search(r'buildTypes\\s*\\{', s)
+          release = re.search(r'release\\s*\\{', s[match.end():])
+          if not release:
+              raise SystemExit("Could not find release build type")
+
+          pos = match.end() + release.end()
+          s = s[:pos] + '\\n            signingConfig signingConfigs.release' + s[pos:]
+
+          p.write_text(s)
+          PY
+
+      - name: Build signed Release APK
+        working-directory: naji_build/android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naji-Release-APK
+          path: naji_build/android/app/build/outputs/apk/release/app-release.apk
