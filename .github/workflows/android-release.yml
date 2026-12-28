@@ -13,11 +13,12 @@ permissions:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java 21
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,30 +29,47 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Node dependencies
+      - name: Install dependencies
         run: npm install
 
+      - name: Check Capacitor configuration
+        run: |
+          test -f package.json
+          test -f capacitor.config.json || test -f capacitor.config.ts
+
       - name: Generate Android project
-        run: npx cap add android
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+      - name: Prepare Android assets
+        run: |
+          mkdir -p android/app/src/main/assets/public
 
       - name: Sync Capacitor
         run: npx cap sync android
 
-      - name: Configure release signing
+      - name: Configure Android signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Android signing secrets are missing. Add all four secrets in GitHub Settings > Secrets and variables > Actions."
-            exit 1
-          fi
+          set -e
+
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/naji-release.jks"
+
+          test -s "$RUNNER_TEMP/naji-release.jks"
+
           cat >> android/app/build.gradle <<'GRADLE'
 
-          // Added by the GitHub Actions release workflow.
           android {
               signingConfigs {
                   release {
@@ -69,24 +87,25 @@ jobs:
               }
           }
           GRADLE
+
           echo "NAJI_KEYSTORE_FILE=$RUNNER_TEMP/naji-release.jks" >> "$GITHUB_ENV"
           echo "NAJI_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           echo "NAJI_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "NAJI_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build signed release APK
+      - name: Build Release APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
 
-      - name: Rename APK
+      - name: Prepare APK
         run: |
           mkdir -p release
           cp android/app/build/outputs/apk/release/app-release.apk release/Naji-release.apk
           sha256sum release/Naji-release.apk > release/SHA256SUMS.txt
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Naji-Android-Release
